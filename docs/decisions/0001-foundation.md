@@ -1,0 +1,7 @@
+# M0 architecture decisions
+
+1. The selected workspace is the monorepo root. Build apps/control-center with npm run build. Serve its dist and /api/v1 from one FastAPI origin via apps/api/main.py. Avoid a second proxy or browser-visible secrets. Private hosting is a separate owner decision.
+2. Run python manage.py migrate and python manage.py owner locally in apps/api. Use SQLAlchemy and Alembic with SQLite for instant local development and psycopg for PostgreSQL validation. Use a dedicated PostgreSQL database for hosting. SQLite does not qualify worker locking or scheduler concurrency.
+3. No real connectors. The sample dashboard is a public fixture bundled with the client on this loopback development build. Its temporary state lives in memory. Only an authenticated owner can load or change database-backed workspace data. Real production data, uploads, approvals and external effects have no routes here. Sample drafts are text ideas only.
+4. Use Argon2id, opaque revocable sessions, strict same-origin checks, per-session CSRF tokens and an offline notice without response caching. Only loopback development may use HTTP. Validate HTTPS locally with a temporary certificate, then require trusted HTTPS and private network verification on actual devices before hosting.
+5. Local checks use pytest, ruff, npm run lint, npm run build and Playwright against an isolated database. No account creation outside the local test databases.
