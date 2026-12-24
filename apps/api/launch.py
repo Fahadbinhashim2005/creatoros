@@ -1,6 +1,7 @@
 import argparse
 import os
 import socket
+import threading
 import webbrowser
 
 import uvicorn
@@ -17,8 +18,14 @@ if __name__ == "__main__":
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
+    cert = None if args.preview else os.getenv("LOCAL_TLS_CERT") or None
+    key = None if args.preview else os.getenv("LOCAL_TLS_KEY") or None
+    if bool(cert) != bool(key):
+        parser.error("Set both LOCAL_TLS_CERT and LOCAL_TLS_KEY to use HTTPS.")
     port = 4173 if args.preview else 8090
     url = "http://127.0.0.1:4173" if args.preview else "http://localhost:8090"
+    if cert:
+        url = "https://localhost:8090"
     os.environ["PRIVATE_BASE_URL"] = url
     os.environ["PREVIEW_ONLY"] = "1" if args.preview else "0"
     with socket.socket() as sock:
@@ -58,6 +65,25 @@ if __name__ == "__main__":
                 port=port,
                 proxy_headers=False,
                 access_log=False,
+                ssl_certfile=cert,
+                ssl_keyfile=key,
             )
         )
-        server.run(sockets=[sock])
+        stop = threading.Event()
+
+        def worker():
+            from social_worker import tick
+
+            while not stop.is_set():
+                try:
+                    tick()
+                except Exception:
+                    print("Social worker unavailable. Check the database and migrations.")
+                stop.wait(30)
+
+        if not args.preview:
+            threading.Thread(target=worker, daemon=True).start()
+        try:
+            server.run(sockets=[sock])
+        finally:
+            stop.set()

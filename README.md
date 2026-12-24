@@ -6,7 +6,7 @@ A private content studio for short-form video creators, built with React, TypeSc
 
 For phone and laptop access with the laptop off, see [personal cloud setup](docs/CLOUD.md). Use **Set up CreatorOS Cloud.cmd** for Vercel and Neon. The local instructions below open a separate laptop-only workspace.
 
-A local short-form content studio for one owner. The private app stores script drafts in SQLite on this laptop. Reporting, calendars, pending approvals and account connections use samples. The app has no code to post, charge, render or call paid AI.
+The private app stores drafts in SQLite on this laptop. The signed-in local workspace supports read-only YouTube and Instagram accounts, cached analytics and scheduled publishing rehearsals. Follow the [social setup and verification guide](docs/social-integration-status.md) to configure provider access. Preview and cloud still use samples. Publishing, payments and paid AI remain disabled.
 
 ## Start here
 
@@ -22,9 +22,9 @@ For a disposable tour, double-click **Preview CreatorOS.cmd** and open [the prev
 
 - The database is `local/creatoros-demo.db` even for private drafts. The name reflects demo integrations. The file contains draft text, account information and password hashes. It is not an encrypted vault. Restrict access to your Windows account. With the app stopped, keep a protected backup of the whole local folder before changing machines or updating the schema. Protect any exported scripts separately.
 - Do not delete the database to reset a password. There is no email recovery service. To revoke every session run `..\..\.venv\Scripts\python.exe manage.py revoke` from apps/api while the app is closed.
-- This version uses HTTP on loopback for Chrome/Edge, with Secure, HttpOnly, SameSite=Strict cookies. No LAN listener, domain, Docker, public gateway, remote VPS, old laptop or API account is needed. Do not proxy it to a network. If a port is busy, verify the running app before entering credentials.
+- By default the local app uses HTTP on loopback for Chrome/Edge, with Secure, HttpOnly, SameSite=Strict cookies. The launcher supports a trusted localhost certificate for HTTPS. Instagram requires HTTPS here. Do not proxy the app to a network. If a port is busy, verify the running app before entering credentials.
 - The manifest and service worker provide a desktop installation path where supported and an offline message. An installed shortcut still requires the local process. Actual desktop installation has not been verified. Phone access is deferred.
-- The launcher ignores inherited DATABASE_URL. .env.example documents the process configuration for development. The app does not load .env files automatically. No live credentials are needed. Demo flags fail closed.
+- The launcher ignores inherited DATABASE_URL and starts the local sync worker. .env.example documents the process configuration. The app does not load .env files automatically. Provider credentials are optional for drafting and required to link accounts. Publishing flags fail closed.
 
 ## Rebuild on Windows
 

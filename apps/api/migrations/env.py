@@ -1,5 +1,6 @@
 from alembic import context
 
+import social_models  # noqa: F401
 from database import Base, engine
 
 with engine.connect() as conn:

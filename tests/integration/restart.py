@@ -44,6 +44,8 @@ with tempfile.TemporaryDirectory() as temp:
         **os.environ,
         "DATABASE_URL": f"sqlite:///{Path(temp) / 'scratch.db'}",
         "PRIVATE_BASE_URL": origin,
+        "LOCAL_TLS_CERT": "",
+        "LOCAL_TLS_KEY": "",
         "TEMP_PASS": secrets.token_urlsafe(18),
     }
     subprocess.run(

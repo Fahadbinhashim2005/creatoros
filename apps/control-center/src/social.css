@@ -1,0 +1,143 @@
+.social {
+	padding: 0;
+	margin: 0;
+	min-width: 0;
+	border: none;
+	overflow-wrap: anywhere;
+}
+.socialGrid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 355px), 1fr));
+	gap: var(--gap);
+	align-items: start;
+}
+.socialCard {
+	padding-block: 22px;
+	display: flex;
+	flex-direction: column;
+	gap: 18px;
+	min-width: 0;
+}
+.social details.socialCard {
+	display: block;
+}
+.social details.socialCard[open] > summary {
+	margin-bottom: 18px;
+}
+.socialActions,
+.socialRow,
+.social .check {
+	display: flex;
+	align-items: center;
+	flex-direction: row;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+.social .check {
+	flex-wrap: nowrap;
+	min-height: 40px;
+}
+.social .check input {
+	accent-color: var(--accent);
+	min-width: 19px;
+	height: 19px;
+}
+.socialRow {
+	justify-content: space-between;
+}
+.socialState {
+	font-size: 12px;
+	color: #dfdfe5;
+	background: #29292e;
+	border-radius: 20px;
+	padding: 6px 11px;
+}
+.socialState::first-letter {
+	text-transform: uppercase;
+}
+.socialState.good {
+	color: var(--accent);
+	background: #c5ff4115;
+}
+.social .caution {
+	color: #ffc277;
+}
+.socialNumbers {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+	gap: 20px 12px;
+	padding: 18px 0;
+	border-block: 1px solid var(--stroke);
+}
+.socialNumbers strong {
+	display: block;
+	font:
+		600 25px Space,
+		Inter,
+		sans-serif;
+	letter-spacing: -0.8px;
+	margin-top: 4px;
+}
+.social summary {
+	cursor: pointer;
+	color: #ebebef;
+	font-size: 14px;
+	font-weight: 550;
+	padding-block: 12px;
+}
+.social details p,
+.social code {
+	margin: 9px 0;
+}
+.social code {
+	display: block;
+	padding: 10px 12px;
+	background: #0b0b0e;
+	border-radius: 6px;
+	font-size: 12px;
+	line-height: 1.6;
+}
+.social a,
+.social [role="status"] {
+	color: var(--accent);
+}
+.socialGraph {
+	min-width: 0;
+	width: 100%;
+	height: 205px;
+}
+.social button {
+	min-height: 44px;
+}
+.social .script {
+	white-space: pre-wrap;
+	color: #f4f4f5;
+	font-size: 15px;
+}
+.social .itemInfo > span {
+	flex-wrap: wrap;
+}
+.social .socialCard > div,
+.social .stack {
+	min-width: 0;
+}
+.social .socialActions:empty {
+	display: none;
+}
+.social .socialActions button:disabled {
+	cursor: not-allowed;
+}
+.social input {
+	max-width: 100%;
+}
+@media (max-width: 480px) {
+	.socialNumbers {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.socialActions {
+		gap: 8px;
+	}
+	.social .socialCard {
+		gap: 13px;
+	}
+}

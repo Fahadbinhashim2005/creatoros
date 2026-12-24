@@ -211,3 +211,397 @@ def test_cloud_role(monkeypatch, client):
             )
     finally:
         limited.dispose()
+
+
+social = "/api/v1/social/"
+
+
+@pytest.fixture
+def providers(client, monkeypatch):
+    import httpx
+    from cryptography.fernet import Fernet
+
+    from social_models import Account, Consent
+    from social_providers import ANALYTICS, BASIC, INSIGHTS, PACIFIC, YT
+
+    calls = []
+    config = {
+        "GOOGLE_CLIENT_ID": "test",
+        "GOOGLE_CLIENT_SECRET": "server-only",
+        "META_APP_ID": "test",
+        "META_APP_SECRET": "server-only",
+        "TOKEN_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+        "GOOGLE_REDIRECT_URI": origin + social + "youtube/callback",
+        "META_REDIRECT_URI": origin + social + "instagram/callback",
+    }
+    for k, v in config.items():
+        monkeypatch.setenv(k, v)
+
+    def request(method, url, headers, params=None, data=None, **kwargs):
+        calls.append(url)
+        assert "private-value" not in url
+        if url.endswith("/token"):
+            assert data["client_secret"] == "server-only"
+            if "code" in data:
+                assert len(data["code_verifier"]) >= 43
+            body = {
+                "access_token": "private-value",
+                "refresh_token": "offline",
+                "scope": YT + " " + ANALYTICS,
+            }
+        elif url.endswith("/access_token"):
+            body = {
+                "data": [
+                    {
+                        "access_token": "private-value",
+                        "permissions": BASIC + "," + INSIGHTS,
+                    }
+                ]
+            }
+        elif url.endswith("/revoke"):
+            body = {}
+        else:
+            assert headers["Authorization"] == "Bearer private-value"
+            if url.endswith("/channels"):
+                body = {
+                    "items": [
+                        {
+                            "id": "channel",
+                            "snippet": {"title": "Studio"},
+                            "statistics": {
+                                "hiddenSubscriberCount": True,
+                                "subscriberCount": 42,
+                                "viewCount": "0",
+                            },
+                            "contentDetails": {
+                                "relatedPlaylists": {"uploads": "uploads"}
+                            },
+                        }
+                    ]
+                }
+            elif url.endswith("/playlistItems"):
+                body = {
+                    "items": [
+                        {"contentDetails": {"videoId": params.get("pageToken", "a")}}
+                    ]
+                }
+                if "pageToken" not in params:
+                    body["nextPageToken"] = "b"
+            elif url.endswith("/videos"):
+                body = {
+                    "items": [
+                        {
+                            "id": params["id"],
+                            "snippet": {"channelId": "channel", "title": "വീഡിയോ"},
+                            "statistics": {"viewCount": "0"},
+                        }
+                    ]
+                }
+            elif url.endswith("/reports"):
+                date = (
+                    (now().astimezone(PACIFIC) - timedelta(days=2)).date().isoformat()
+                )
+                body = (
+                    {
+                        "columnHeaders": [{"name": "day"}, {"name": "views"}],
+                        "rows": [[date, 9]],
+                    }
+                    if params["dimensions"] == "day"
+                    else {"rows": [["SHORTS", 3]]}
+                )
+            elif url.endswith("/me"):
+                body = {
+                    "user_id": "410",
+                    "account_type": "BUSINESS",
+                    "username": "studio",
+                    "followers_count": 0,
+                }
+            elif url.endswith("/media"):
+                body = {
+                    "data": [
+                        {
+                            "id": "42",
+                            "caption": "Demo",
+                            "media_type": "VIDEO",
+                            "like_count": 5,
+                        }
+                    ]
+                }
+            elif url.endswith("/42/insights"):
+                body = {"data": [{"name": "saved", "values": [{"value": 0}]}]}
+            elif url.endswith("/410/insights"):
+                body = {"data": [{"name": "views", "total_value": {"value": 13}}]}
+            else:
+                raise AssertionError("Unexpected provider request")
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(httpx, "request", request)
+    login(client)
+    yield calls
+    with Session.begin() as db:
+        db.execute(sa.delete(Account))
+        db.execute(sa.delete(Consent))
+
+
+def authorize(client, provider="youtube"):
+    from urllib.parse import parse_qs, urlsplit
+
+    r = client.post(social + provider + "/connect", json={})
+    assert r.is_success and "server-only" not in r.text
+    params = parse_qs(urlsplit(r.json()["url"]).query)
+    if provider == "youtube":
+        assert params["access_type"] == ["offline"] and params[
+            "code_challenge_method"
+        ] == ["S256"]
+    assert "upload" not in r.text and "content_publish" not in r.text
+    return {"state": params["state"][0], "code": "grant"}
+
+
+def link(client, provider="youtube"):
+    payload = authorize(client, provider)
+    path = social + provider + "/callback"
+    response = client.post(path, json=payload)
+    assert response.is_success, response.text
+    assert client.post(path, json=payload).status_code == 400
+    rows = client.get(social + "connections")
+    assert "private-value" not in rows.text
+    return next(a for a in rows.json() if a["provider"] == provider)["id"]
+
+
+def test_social_consent(client, providers):
+    from social_models import Consent
+
+    data = authorize(client)
+    assert client.post(social + "instagram/callback", json=data).status_code == 400
+    with TestClient(main.app, base_url=origin, headers={"Origin": origin}) as other:
+        assert other.get(social + "connections").status_code == 401
+        login(other)
+        assert other.post(social + "youtube/callback", json=data).status_code == 400
+    with Session.begin() as db:
+        db.execute(sa.update(Consent).values(expires=now() - timedelta(seconds=1)))
+    assert client.post(social + "youtube/callback", json=data).status_code == 400
+    assert not providers
+
+
+def test_social_data(client, providers, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    from social import owned
+    from social_models import Account, Metric
+    from social_worker import claim, sync, tick, unseal
+
+    key = link(client)
+    with Session.begin() as db:
+        a = db.get(Account, key)
+        assert b"private-value" not in a.credentials
+        assert unseal(a)["access"] == "private-value"
+        with pytest.raises(main.HTTPException) as exc:
+            owned(db, "different-owner", key)
+        assert exc.value.status_code == 404
+        a.expires = now()
+    old = os.environ["TOKEN_ENCRYPTION_KEY"]
+    new = Fernet.generate_key().decode()
+    monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", new + "," + old)
+    work = claim()
+    assert work and not claim()
+    sync(*work, origin)
+    monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", new)
+    with Session.begin() as db:
+        a = db.get(Account, key)
+        assert unseal(a)["refresh"] == "offline"
+        assert a.last_sync, a.error
+        a.due = now()
+    tick()
+    assert sum(u.endswith("/token") for u in providers) == 2
+    assert (
+        client.post(social + "connections/" + key + "/sync", json={}).status_code == 429
+    )
+    page = client.get(social + "media?account=" + key + "&limit=1").json()
+    assert page["more"] and page["items"][0]["metrics"] == {
+        "views": 0,
+        "comments": None,
+        "likes": None,
+    }
+    assert (
+        len(client.get(social + "media/" + page["items"][0]["id"] + "/metrics").json())
+        == 6
+    )
+    report = client.get(social + "overview?days=7").json()[0]
+    assert report["totals"]["views"] == 9 and report["current"]["subscribers"] is None
+    assert report["current"]["views"] == 0 and report["coverage"] == 1
+    assert link(client) == key
+    assert client.request("DELETE", social + "connections/" + key, json={}).is_success
+    assert providers[-1].endswith("/revoke") and not claim()
+    with Session() as db:
+        assert not db.get(Account, key) and not db.scalar(sa.select(Metric))
+
+
+def test_instagram(client, providers):
+    from social_worker import tick
+
+    key = link(client, "instagram")
+    tick()
+    data = client.get(social + "overview").json()[0]
+    assert data["current"]["followers"] == 0 and data["totals"]["views"] == 13
+    assert (
+        client.get(social + "media?account=" + key).json()["items"][0]["metrics"][
+            "saved"
+        ]
+        == 0
+    )
+    assert client.get(social + "overview?days=90").json()[0]["totals"] == {"views": 39}
+
+
+def test_rate_and_scopes(client, providers, monkeypatch):
+    import httpx
+
+    from social_models import Account
+    from social_providers import YT
+    from social_worker import tick
+
+    key = link(client)
+    with Session.begin() as db:
+        db.get(Account, key).scopes = [YT]
+    tick()
+    assert (
+        client.get(social + "connections").json()[0]["status"] == "limited_permissions"
+    )
+    assert not any(u.endswith("/reports") for u in providers)
+    with Session.begin() as db:
+        db.get(Account, key).due = now()
+    monkeypatch.setattr(
+        httpx,
+        "request",
+        lambda *a, **k: httpx.Response(429, headers={"Retry-After": "333"}),
+    )
+    tick()
+    with Session() as db:
+        a = db.get(Account, key)
+        assert a.status == "rate_limited" and main.as_utc(a.due) > now() + timedelta(
+            seconds=320
+        )
+
+
+def test_approval(client, providers):
+    from social_models import Job
+    from social_worker import simulate
+
+    key = link(client)
+    draft = client.post("/api/v1/content", json=idea).json()["id"]
+    path = social + "drafts/" + draft + "/"
+    when = (now() + timedelta(minutes=10)).isoformat()
+    assert (
+        client.post(path + "schedule", json={"review": draft, "at": when}).status_code
+        == 409
+    )
+    body = dict(
+        version=1, targets=[key], rights=True, verified=True, disclosure="synthetic"
+    )
+    assert (
+        client.post(path + "approve", json={**body, "verified": False}).status_code
+        == 422
+    )
+    review = client.post(path + "approve", json=body).json()["id"]
+    for _ in range(2):
+        assert client.post(
+            path + "schedule", json={"review": review, "at": when}
+        ).is_success
+    assert len(client.get(social + "publish-jobs").json()["jobs"]) == 1
+    with Session.begin() as db:
+        db.execute(sa.update(Job).values(scheduled=now()))
+    simulate()
+    assert (
+        client.get(social + "publish-jobs").json()["jobs"][0]["state"]
+        == "dry_run_complete"
+    )
+    review = client.post(path + "approve", json=body).json()["id"]
+    assert client.post(
+        path + "schedule", json={"review": review, "at": when}
+    ).is_success
+    assert client.put(
+        "/api/v1/content/" + draft, json={**idea, "version": 1, "script": "മലയാളം"}
+    ).is_success
+    assert (
+        client.post(path + "schedule", json={"review": review, "at": when}).status_code
+        == 409
+    )
+    assert client.get(social + "publish-jobs").json()["jobs"][0]["state"] == "cancelled"
+    assert len(providers) == 2
+
+
+def test_provider_denial_and_recovery(client, providers, monkeypatch):
+    import httpx
+
+    from social_models import Account
+    from social_providers import ANALYTICS
+    from social_worker import tick
+
+    denied = authorize(client)
+    denied["code"] = None
+    path = social + "youtube/callback"
+    assert client.post(path, json=denied).status_code == 400
+    assert not providers
+    with monkeypatch.context() as m:
+        m.setattr(
+            httpx,
+            "request",
+            lambda *a, **k: httpx.Response(
+                200, json={"access_token": "secret", "scope": ANALYTICS}
+            ),
+        )
+        assert client.post(path, json=authorize(client)).status_code == 400
+    key = link(client)
+    with monkeypatch.context() as m:
+        m.setattr(
+            httpx,
+            "request",
+            lambda *a, **k: httpx.Response(503, json={"error": "private-value"}),
+        )
+        tick()
+        data = client.get(social + "connections/" + key + "/sync-status")
+        assert "private-value" not in data.text
+        assert data.json()[0]["retry"]
+    with Session.begin() as db:
+        a = db.get(Account, key)
+        assert a.failures == 1
+        a.due = now()
+    tick()
+    with Session.begin() as db:
+        a = db.get(Account, key)
+        assert a.status == "connected" and a.failures == 0
+        a.due = now()
+    with monkeypatch.context() as m:
+        m.setattr(
+            httpx,
+            "request",
+            lambda *a, **k: httpx.Response(401, json={"error": "invalid_grant"}),
+        )
+        tick()
+    assert client.get(social + "connections").json()[0]["status"] == "reauth_required"
+    assert link(client) == key
+
+
+def test_rejection_and_account_binding(client, providers):
+    key = link(client)
+    other = link(client, "instagram")
+    draft = client.post("/api/v1/content", json={**idea, "platform": "YouTube"}).json()[
+        "id"
+    ]
+    path = social + "drafts/" + draft + "/"
+    body = dict(
+        version=1, targets=[other], rights=True, verified=True, disclosure="original"
+    )
+    assert client.post(path + "approve", json=body).status_code == 422
+    review = client.post(path + "approve", json={**body, "targets": [key]}).json()["id"]
+    assert client.post(
+        path + "reject", json={"version": 1, "notes": "Recheck sources"}
+    ).is_success
+    when = (now() + timedelta(minutes=10)).isoformat()
+    assert (
+        client.post(path + "schedule", json={"review": review, "at": when}).status_code
+        == 409
+    )
+    assert (
+        client.get(social + "publish-jobs").json()["reviews"][draft]["decision"]
+        == "rejected"
+    )

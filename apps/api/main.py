@@ -35,6 +35,7 @@ from database import (
 for key, default in {
     "DEMO_MODE": "true",
     "PUBLISHING_PAUSED": "true",
+    "SOCIAL_PUBLISH_ENABLED": "false",
     "PAID_AI_ENABLED": "false",
     "LIVE_PAYMENTS_ENABLED": "false",
     "MONTHLY_AI_BUDGET_INR": "0",
@@ -345,9 +346,17 @@ def edit(draft_id: UUID, data: Edit, login=Depends(current), db=Depends(database
         raise HTTPException(
             409, "A newer draft exists. Copy your edits and reopen the draft."
         )
+    if not CLOUD and not preview:
+        social.cancel(db, draft_id)
     db.add(Audit(owner=login.owner, action="Updated draft"))
     db.commit()
     return {"id": draft_id}
+
+
+if not CLOUD and not preview:
+    import social
+
+    app.include_router(social.router(current, database, origin, dist))
 
 
 app.mount(

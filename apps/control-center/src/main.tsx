@@ -53,6 +53,7 @@ import {
 } from "./demo";
 import { LocalVideo, ScriptTools } from "./LocalVideo";
 import "./style.css";
+import { Social, finishAuthorization } from "./Social";
 
 const cloud = import.meta.env.VITE_CREATOROS_CLOUD === "1";
 const workspace = cloud ? "Cloud workspace" : "Local workspace";
@@ -143,6 +144,7 @@ function App() {
 		refetchInterval: cloud ? false : 60000,
 	});
 	const owner = me.data;
+	const local = !!owner && !cloud;
 	const db = useQuery({
 		queryKey: ["workspace", owner?.csrf],
 		queryFn: () => api<Workspace>("overview"),
@@ -189,6 +191,7 @@ function App() {
 			setIdea(empty);
 			show(null);
 			queryClient.removeQueries({ queryKey: ["workspace"] });
+			queryClient.removeQueries({ queryKey: ["social"] });
 		}
 	}, [me.data]);
 	async function run(fn: () => Promise<void>) {
@@ -300,15 +303,19 @@ function App() {
 			>
 				<Icon size={18} />
 				<span>{label}</span>
-				{key === "approvals" && <em>3</em>}
+				{key === "approvals" && !local && <em>3</em>}
 			</button>
 		</div>
 	));
 	const notices = (
 		<div className="stack">
-			<p>Three sample videos are waiting for review.</p>
+			<p>
+				{local
+					? "Review your saved scripts and check rehearsal status."
+					: "Three sample videos are waiting for review."}
+			</p>
 			<button type="button" className="outline" onClick={() => go("approvals")}>
-				Review samples <ArrowRight size={16} />
+				{local ? "Open approvals" : "Review samples"} <ArrowRight size={16} />
 			</button>
 			<p>
 				Publishing is paused. This build has no external posting, paid AI or
@@ -356,7 +363,9 @@ function App() {
 		));
 	const matches = (name: string) =>
 		name.toLowerCase().includes(search.toLowerCase().trim());
-	const found = [...reviews, ...schedule].filter((v) => matches(v.title));
+	const found = local
+		? []
+		: [...reviews, ...schedule].filter((v) => matches(v.title));
 	const matchingDrafts = data.drafts.filter((d) => matches(d.title));
 	const matchingPages = menu.filter((m) => matches(m[1]));
 	if (me.isPending || (owner && db.isPending))
@@ -491,10 +500,16 @@ function App() {
 						<kbd>Ctrl K</kbd>
 					</button>
 					<div className="tools">
-						<button type="button" className="demo" onClick={() => open("demo")}>
-							<FlaskConical size={14} />
-							Demo mode
-						</button>
+						{!local && (
+							<button
+								type="button"
+								className="demo"
+								onClick={() => open("demo")}
+							>
+								<FlaskConical size={14} />
+								Demo mode
+							</button>
+						)}
 						<button
 							type="button"
 							className="pause"
@@ -523,19 +538,25 @@ function App() {
 						<div>
 							<h1>{current[1]}</h1>
 							<p>
-								{home
-									? "Your content, performance and upcoming posts."
-									: page === "studio"
-										? owner
-											? cloud
-												? "Saved to your cloud workspace. Refresh for the latest edits."
-												: "Drafts saved on this laptop."
-											: "Temporary drafts disappear on reload. Sign in to keep them."
-										: "Demo mode · Sample data only"}
+								{local && page !== "studio"
+									? home || page === "analytics"
+										? "Provider reports · Updated by your local worker"
+										: "Private workspace · Asia/Kolkata"
+									: home
+										? "Your content, performance and upcoming posts."
+										: page === "studio"
+											? owner
+												? cloud
+													? "Saved to your cloud workspace. Refresh for the latest edits."
+													: "Drafts saved on this laptop."
+												: "Temporary drafts disappear on reload. Sign in to keep them."
+											: "Demo mode · Sample data only"}
 							</p>
 						</div>
 						<div className="actions">
-							{(home || page === "analytics" || page === "revenue") && (
+							{(home ||
+								page === "analytics" ||
+								(!local && page === "revenue")) && (
 								<button
 									type="button"
 									className="outline"
@@ -553,12 +574,22 @@ function App() {
 						</div>
 					</div>
 					{!modal && alert}
-					{(home || page === "analytics") && (
+					{!local && (home || page === "analytics") && (
 						<Cards days={days} open={inspect} />
 					)}
-					<div className={home ? "grid" : "stack"}>
-						{(home || page === "analytics") && <Chart days={days} />}
-						{(home || page === "approvals") && (
+					<div className={home && !local ? "grid" : "stack"}>
+						{local && page !== "studio" && page !== "inbox" && (
+							<Social
+								key={current[0]}
+								csrf={owner.csrf}
+								page={current[0]}
+								days={days}
+								drafts={data.drafts}
+								go={go}
+							/>
+						)}
+						{!local && (home || page === "analytics") && <Chart days={days} />}
+						{!local && (home || page === "approvals") && (
 							<section className="panel">
 								<div className="panelHead">
 									<h2>
@@ -577,7 +608,7 @@ function App() {
 								<VideoList items={reviews} select={examine} />
 							</section>
 						)}
-						{(home || page === "calendar") && (
+						{!local && (home || page === "calendar") && (
 							<section className="panel">
 								<div className="panelHead">
 									<h2>Upcoming schedule</h2>
@@ -596,7 +627,7 @@ function App() {
 								<VideoList upcoming items={schedule} select={examine} />
 							</section>
 						)}
-						{(home || page === "system") && (
+						{!local && (home || page === "system") && (
 							<Activity
 								data={data}
 								open={() => open(home ? "details" : "pause")}
@@ -636,7 +667,7 @@ function App() {
 							</section>
 						)}
 						{page === "studio" && <LocalVideo />}
-						{page === "accounts" && (
+						{!local && page === "accounts" && (
 							<section className="panel">
 								{(["youtube", "instagram"] as const).map((ch, i) => (
 									<div className="item" key={ch}>
@@ -676,7 +707,7 @@ function App() {
 								</p>
 							</section>
 						)}
-						{page === "revenue" && (
+						{!local && page === "revenue" && (
 							<section className="panel pad">
 								<h2>Sample product sales</h2>
 								<p>
@@ -695,8 +726,9 @@ function App() {
 					</div>
 					<footer>
 						<Monitor size={14} />
-						{cloud ? "Cloud drafts" : "This laptop"} <span>·</span> Demo metrics
-						and schedules <span>·</span> {owner ? "Signed in" : "Preview only"}
+						{cloud ? "Cloud drafts" : "This laptop"} <span>·</span>{" "}
+						{local ? "Read-only social access" : "Demo metrics and schedules"}{" "}
+						<span>·</span> {owner ? "Signed in" : "Preview only"}
 					</footer>
 				</main>
 			</div>
@@ -891,8 +923,10 @@ function App() {
 						<div className="stack">
 							<LockKeyhole color="#c5ff41" />
 							<p>
-								{workspace}. Publishing is locked. No scheduler, render worker
-								or paid services are active.
+								{workspace}. Publishing is locked.{" "}
+								{local
+									? "Scheduled rehearsals never send content to providers."
+									: "No scheduler, render worker or paid services are active."}
 							</p>
 							<small>Paid AI budget ₹0 · Payments disabled</small>
 						</div>
@@ -902,6 +936,7 @@ function App() {
 		</div>
 	);
 }
+if (!cloud) await finishAuthorization();
 createRoot(document.getElementById("root") as HTMLElement).render(
 	<QueryClientProvider client={queryClient}>
 		<App />

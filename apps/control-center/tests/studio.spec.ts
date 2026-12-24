@@ -50,7 +50,7 @@ test("local dashboard, chart controls and temporary demo", async ({ page }) => {
 	await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
 	await page.evaluate(() => document.fonts.ready);
 	await expect(page.locator(".recharts-area-curve").first()).toBeVisible();
-	await page.screenshot({ path: "../../docs/desktop.png", fullPage: true });
+	await page.screenshot({ path: "test-results/desktop.png", fullPage: true });
 	await page.getByRole("button", { name: "Last 30 days" }).click();
 	await page.getByText("Last 7 days").click();
 	await expect(page.getByText("vs prior 7 days").first()).toBeVisible();
@@ -90,10 +90,10 @@ test("private sessions and draft persistence", async ({ page }) => {
 	await page.getByText("Save draft").click();
 	await expect(page.getByText("Revised idea")).toBeVisible();
 	await page.getByText("Social Accounts").click();
-	await page.getByRole("button", { name: "Disconnect" }).first().click();
-	await expect(page.getByText("Connect demo")).toBeVisible();
+	await expect(page.getByText("Setup required")).toHaveCount(2);
+	await expect(page.getByText("Connect demo")).toHaveCount(0);
 	await page.reload();
-	await expect(page.getByText("Connect demo")).toBeVisible();
+	await expect(page.getByText("Setup required")).toHaveCount(2);
 	await page.getByText("Local owner").click();
 	await page.getByText("Sign out").click();
 	await expect(page.getByLabel("Password")).toBeVisible();
@@ -105,7 +105,7 @@ test("narrow layout and offline notice", async ({ page, context }) => {
 	await page.goto("/");
 	await expect(page.getByText("Upcoming schedule")).toBeVisible();
 	await page.evaluate(() => document.fonts.ready);
-	await page.screenshot({ path: "../../docs/mobile.png", fullPage: true });
+	await page.screenshot({ path: "test-results/mobile.png", fullPage: true });
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
 		360,
 	);

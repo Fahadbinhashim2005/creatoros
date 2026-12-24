@@ -13,6 +13,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         os.environ["DATABASE_URL"] = f"sqlite:///{Path(temp) / 'test.db'}"
         os.environ["PRIVATE_BASE_URL"] = "http://localhost:18092"
+        for name in ("GOOGLE_CLIENT_SECRET", "META_APP_SECRET", "TOKEN_ENCRYPTION_KEY"):
+            os.environ.pop(name, None)
         from main import app
         from manage import bootstrap, migrate
 
