@@ -2,6 +2,7 @@ import argparse
 import os
 import socket
 import threading
+import time
 import webbrowser
 
 import uvicorn
@@ -66,6 +67,8 @@ if __name__ == "__main__":
             )
             sys.exit(1)
         if not args.preview:
+            from snapshots import daily_backup
+
             migrate()
             with transaction() as db:
                 owner = db.scalar(select(Owner.id))
@@ -100,7 +103,17 @@ if __name__ == "__main__":
         def worker():
             from social_worker import tick
 
+            next_backup = 0
             while not stop.is_set():
+                if time.monotonic() >= next_backup:
+                    try:
+                        daily_backup()
+                        next_backup = time.monotonic() + 900
+                    except Exception:
+                        print(
+                            "CreatorOS backup failed. Check local disk space and permissions."
+                        )
+                        next_backup = time.monotonic() + 300
                 try:
                     tick()
                 except Exception:

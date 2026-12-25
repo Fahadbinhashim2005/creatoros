@@ -95,6 +95,7 @@ test("owner reviews read-only status on desktop and mobile", async ({
 	await page.getByText("Connect YouTube", { exact: true }).click();
 	await page.getByText("Continue").click();
 	await expect(page.getByText("limited permissions")).toBeVisible();
+	await expect(page.getByText(/Some reports may be missing/)).toBeVisible();
 	await expect(page).toHaveURL(/\/accounts$/);
 	await expect(page.getByText(/Cached data is stale/)).toBeVisible();
 	await fits();
@@ -151,6 +152,27 @@ test("owner reviews read-only status on desktop and mobile", async ({
 	await expect(
 		page.getByText("Connect YouTube", { exact: true }),
 	).toBeVisible();
+});
+
+test("only expiring Instagram access needs renewal", async ({ page }) => {
+	await page.route("**/social/connections", (route) =>
+		route.fulfill({
+			json: ["youtube", "instagram"].map((provider) => ({
+				provider, id: provider, name: "Studio", status: "connected",
+				sync: "idle", scopes: [], expires: new Date(Date.now() + 3600000).toISOString(),
+			})),
+		}),
+	);
+	await page.goto("/login");
+	await page.getByLabel("Email").fill("e2e@example.test");
+	await page.getByLabel("Password").fill("test fixture only");
+	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await page.getByText("New workspace", { exact: true }).waitFor();
+	await page.goto("/accounts");
+	const alerts = page.locator("section").filter({ hasText: "Connection alerts" });
+	await expect(alerts).toContainText("Instagram");
+	await expect(alerts).toContainText("Reconnect by");
+	await expect(alerts).not.toContainText("YouTube");
 });
 
 test("admin switches between independent workspaces", async ({ page }) => {

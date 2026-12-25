@@ -171,6 +171,28 @@ function Status({ account: a }: { account: Account }) {
 		</span>
 	);
 }
+function connectionNotice(a: Account) {
+	if (a.setup) return "Check the setup guide to restore access.";
+	// Google refreshes its short-lived access token automatically.
+	const expiry = a.provider === "instagram" && a.expires
+		? Date.parse(a.expires)
+		: Infinity;
+	if (a.status === "reauth_required" || expiry <= Date.now())
+		return a.unified
+			? "Access lost. Replace the Instagram token."
+			: "Access lost. Reconnect this account.";
+	if (expiry <= Date.now() + 7 * 86400000)
+		return `Reconnect by ${stamp(a.expires)} IST to keep syncing.`;
+	if (a.status === "limited_permissions")
+		return "Some reports may be missing. Check granted permissions.";
+	if (a.error)
+		return a.due
+			? `Sync failed. Next attempt ${stamp(a.due)} IST.`
+			: "Sync stopped. Check the connection and refresh.";
+	if (a.sync === "queued" && a.due && Date.now() - Date.parse(a.due) > 120000)
+		return "Sync overdue. Check the local worker.";
+	if (stale(a)) return "Reports are out of date. Check the last sync.";
+}
 function Freshness({ account: a }: { account: Account }) {
 	return (
 		<div>
@@ -183,11 +205,6 @@ function Freshness({ account: a }: { account: Account }) {
 					Cached data is stale. Check the worker and refresh.
 				</p>
 			)}
-			{a.sync === "queued" &&
-				a.due &&
-				Date.now() - Date.parse(a.due) > 120000 && (
-					<p className="caution">Sync overdue. Start the local worker.</p>
-				)}
 			{a.error && (
 				<p className="caution">
 					{human(a.error)} {a.due && ` · Next attempt ${stamp(a.due)} IST`}
@@ -921,9 +938,26 @@ export function Social({ csrf, page, days, drafts, go }: Props) {
 		return <p role="status">Loading workspace…</p>;
 	const all = connections.data;
 	const linked = all.filter((a) => a.id);
+	const notices = linked.map((a) => ({ a, text: connectionNotice(a) }))
+		.filter((item) => item.text);
 	const active = linked.find((a) => a.provider === platform) || linked[0];
 	return (
 		<fieldset disabled={busy} className="social stack">
+			{notices.length > 0 && (
+				<section className="panel socialCard" role="status">
+					<h2>Connection alerts</h2>
+					{notices.map(({ a, text }) => (
+						<p key={a.id} className="caution">
+							<strong>{label(a)} · {a.username || a.name}</strong> — {text}
+						</p>
+					))}
+					{page !== "accounts" && page !== "settings" && (
+						<button type="button" className="outline" onClick={() => go("accounts")}>
+							Review connections
+						</button>
+					)}
+				</section>
+			)}
 			{message && <p role="status">{message}</p>}
 			{error && (
 				<p role="alert" className="error">

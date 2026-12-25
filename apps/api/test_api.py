@@ -108,6 +108,41 @@ def test_draft_conflict(client):
     assert data.headers["cache-control"] == "no-store"
 
 
+def test_local_recovery(client, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from snapshots import copy_verified, snapshot
+
+    if engine.dialect.name != "sqlite":
+        pytest.skip("SQLite backup only")
+    login(client)
+    item = client.post("/api/v1/content", json=idea).json()
+    source = Path(engine.url.database)
+    saved = snapshot(source)
+    recovered = tmp_path / "recovered.db"
+    copy_verified(saved, recovered, recovery=True)
+    with closing(sqlite3.connect(recovered)) as db:
+        assert db.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
+        assert db.execute(
+            "SELECT title,script FROM drafts WHERE id=?", (item["id"],)
+        ).fetchone() == (idea["title"], idea["script"])
+    assert client.get("/api/v1/me").is_success
+    with pytest.raises(FileExistsError):
+        copy_verified(saved, recovered, recovery=True)
+    with pytest.raises(ValueError):
+        empty = tmp_path / "empty.db"
+        empty.touch()
+        copy_verified(empty, tmp_path / "invalid.db")
+    assert not (tmp_path / "invalid.db").exists()
+    for day in range(1, 16):
+        (saved.parent / f"test-daily-200001{day:02d}.db").touch()
+    daily = snapshot(source, automatic=True)
+    assert snapshot(source, automatic=True) == daily
+    assert len(list(saved.parent.glob("test-daily-*.db"))) == 14
+    assert saved.exists()
+
+
 def test_two_sessions(client):
     login(client)
     with TestClient(main.app, base_url=origin, headers={"Origin": origin}) as other:

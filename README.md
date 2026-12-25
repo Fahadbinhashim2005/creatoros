@@ -68,3 +68,20 @@ npm.cmd install --prefix .cache/pg --ignore-scripts --no-audit --no-fund '@embed
 
 See [decisions](docs/decisions/0001-foundation.md), [progress](docs/PROGRESS.md), [roadmap](docs/PLAN.md), [desktop](docs/desktop.png) and [narrow screen](docs/mobile.png). The blueprint is an unchanged reference copy. The current scope is local Windows only.
 
+## Local SQLite backups and recovery
+
+The Windows launcher uses `local/creatoros-demo.db`. While the app runs, its worker checks at startup and every 15 minutes for today's local backup. It keeps the latest 14 daily copies in `local/backups`. Manual copies are retained separately. Backups use the SQLite online backup API and pass integrity and foreign key checks before rotation. Check the backup directory after startup and the launcher output for failures.
+
+Run the following from the project root in PowerShell to create a manual snapshot and restore it into a fresh directory for inspection.
+
+```powershell
+$snapshot = .\.venv\Scripts\python.exe apps/api/snapshots.py backup
+if ($LASTEXITCODE -eq 0) {
+    .\.venv\Scripts\python.exe apps/api/snapshots.py restore $snapshot local/recovery-check
+}
+```
+
+For historical recovery, supply the chosen backup path in place of `$snapshot`. Use a new directory each time. Restore creates `recovered.db`, clears sessions and pending OAuth requests, and checks the result. It leaves the live file untouched and runs no social worker. Inspect the recovered data offline. To switch, stop CreatorOS, preserve the current database and any matching SQLite journal, WAL and SHM files together in a separate folder, then copy the verified recovered file to `local/creatoros-demo.db`. Restart and sign in again. Connected accounts resume syncing when the worker starts.
+
+Keep backups private. They contain drafts, password hashes, analytics and encrypted provider credentials. Preserve the original token encryption key separately in a password manager. Database snapshots exclude the environment file and video files. Copy backups to secure independent storage for protection against laptop failure.
+
