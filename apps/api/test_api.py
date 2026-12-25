@@ -353,6 +353,8 @@ def authorize(client, provider="youtube"):
         assert params["access_type"] == ["offline"] and params[
             "code_challenge_method"
         ] == ["S256"]
+    if provider == "instagram":
+        assert params["force_reauth"] == ["true"]
     assert "upload" not in r.text and "content_publish" not in r.text
     return {"state": params["state"][0], "code": "grant"}
 
@@ -605,3 +607,89 @@ def test_rejection_and_account_binding(client, providers):
         client.get(social + "publish-jobs").json()["reviews"][draft]["decision"]
         == "rejected"
     )
+
+
+def test_workspace_isolation(client, providers, monkeypatch):
+    from social_providers import YouTube
+    from social_worker import tick
+
+    channel = link(client)
+    tick()
+    draft = client.post("/api/v1/content", json=idea).json()["id"]
+    other = client.post(social + "workspaces", json={"name": "Second channel"}).json()[
+        "id"
+    ]
+    data = authorize(client)
+    client.headers["X-Workspace-Id"] = other
+    path = social + "youtube/callback"
+    assert client.post(path, json=data).status_code == 400
+    assert client.get("/api/v1/overview").json()["drafts"] == []
+    assert (
+        client.put("/api/v1/content/" + draft, json={**idea, "version": 1}).status_code
+        == 409
+    )
+    assert client.get(social + "overview").json() == []
+    assert client.get(social + "media?account=" + channel).status_code == 404
+    assert (
+        client.request("DELETE", social + "connections/" + channel, json={}).status_code
+        == 404
+    )
+    assert client.post(path, json=authorize(client)).status_code == 409
+    original = YouTube.account
+    monkeypatch.setattr(
+        YouTube,
+        "account",
+        lambda self, token: dict(original(self, token), external_id="second"),
+    )
+    second = link(client)
+    assert second != channel
+    assert client.get(social + "connections").json()[0]["external_id"] == "second"
+    del client.headers["X-Workspace-Id"]
+    assert client.get(social + "connections").json()[0]["id"] == channel
+    assert (
+        client.get(social + "connections/" + second + "/sync-status").status_code == 404
+    )
+    assert client.get(social + "overview").json()[0]["totals"]["views"] == 9
+
+
+def test_unified_import(client, providers, monkeypatch):
+    import httpx
+
+    from social_models import Account
+    from social_worker import tick, unseal
+
+    monkeypatch.delenv("META_APP_SECRET")
+    token = secrets.token_urlsafe(40)
+
+    def request(method, url, headers, params, **kw):
+        assert headers["Authorization"] == "Bearer " + token
+        assert url.startswith("https://graph.facebook.com/") and token not in url
+        item = dict(id="9876", username="studio", followers_count=0, media_count=1)
+        if url.endswith("/assigned_instagram_accounts"):
+            result = {"data": [item]}
+        elif url.endswith("/9876"):
+            result = item
+        elif url.endswith("/media"):
+            result = {"data": []}
+        else:
+            result = {"data": [{"name": "views", "total_value": {"value": 10}}]}
+        return httpx.Response(200, json=result)
+
+    monkeypatch.setattr(httpx, "request", request)
+    path = social + "instagram/import"
+    assert (
+        client.post(path, json=dict(token=token, username="wrong")).status_code == 400
+    )
+    assert client.post(path, json=dict(token=token, username="@Studio")).is_success
+    tick()
+    rows = client.get(social + "connections")
+    assert token not in rows.text
+    a = rows.json()[1]
+    assert a["unified"] and not a["setup"] and a["last_sync"]
+    assert client.get(social + "overview").json()[0]["totals"]["views"] == 10
+    with Session() as db:
+        account = db.get(Account, a["id"])
+        assert (
+            token.encode() not in account.credentials
+            and unseal(account)["access"] == token
+        )

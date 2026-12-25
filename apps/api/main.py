@@ -153,6 +153,14 @@ def current(request: Request, db=Depends(database)):
         request.headers.get("x-csrf-token", "").encode(), login.csrf.encode()
     ):
         raise HTTPException(403, "Refresh the page and try again.")
+    login.workspace = "main"
+    if not CLOUD and not preview:
+        key = request.headers.get("x-workspace-id", "main")
+        if key != "main":
+            workspace = db.get(social.Workspace, key)
+            if not workspace or workspace.owner != login.owner:
+                raise HTTPException(404, "Workspace unavailable.")
+        login.workspace = key
     return login
 
 
@@ -250,7 +258,12 @@ def profile(login=Depends(current), db=Depends(database)):
 def overview(login=Depends(current), db=Depends(database)):
     owner = db.get(Owner, login.owner)
     drafts = db.scalars(
-        sa.select(Draft).where(Draft.owner == owner.id).order_by(Draft.updated.desc())
+        sa.select(Draft)
+        .where(
+            Draft.owner == owner.id,
+            True if CLOUD else Draft.workspace == login.workspace,
+        )
+        .order_by(Draft.updated.desc())
     )
     return {
         "youtube": owner.youtube,
@@ -271,7 +284,10 @@ def overview(login=Depends(current), db=Depends(database)):
             {"action": a.action, "created": as_utc(a.created)}
             for a in db.scalars(
                 sa.select(Audit)
-                .where(Audit.owner == owner.id)
+                .where(
+                    Audit.owner == owner.id,
+                    True if CLOUD else Audit.workspace == login.workspace,
+                )
                 .order_by(Audit.created.desc())
                 .limit(10)
             )
@@ -322,7 +338,18 @@ class Edit(Idea):
 @app.post(api + "/content", status_code=201)
 def create(data: Idea, login=Depends(current), db=Depends(database)):
     item = Draft(owner=login.owner, **data.model_dump())
-    db.add_all([item, Audit(owner=login.owner, action="Created draft")])
+    if not CLOUD:
+        item.workspace = login.workspace
+    db.add_all(
+        [
+            item,
+            Audit(
+                owner=login.owner,
+                action="Created draft",
+                **({} if CLOUD else {"workspace": login.workspace}),
+            ),
+        ]
+    )
     db.commit()
     return {"id": item.id}
 
@@ -334,6 +361,7 @@ def edit(draft_id: UUID, data: Edit, login=Depends(current), db=Depends(database
         .where(
             Draft.id == str(draft_id),
             Draft.owner == login.owner,
+            True if CLOUD else Draft.workspace == login.workspace,
             Draft.version == data.version,
         )
         .values(
@@ -348,7 +376,13 @@ def edit(draft_id: UUID, data: Edit, login=Depends(current), db=Depends(database
         )
     if not CLOUD and not preview:
         social.cancel(db, draft_id)
-    db.add(Audit(owner=login.owner, action="Updated draft"))
+    db.add(
+        Audit(
+            owner=login.owner,
+            action="Updated draft",
+            **({} if CLOUD else {"workspace": login.workspace}),
+        )
+    )
     db.commit()
     return {"id": draft_id}
 

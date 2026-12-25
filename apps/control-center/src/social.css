@@ -141,3 +141,30 @@
 		gap: 13px;
 	}
 }
+
+.workspacePicker,
+.workspacePicker form {
+	display: flex;
+	gap: 12px;
+	align-items: center;
+	flex-wrap: wrap;
+}
+.workspacePicker {
+	margin-bottom: 22px;
+	color: var(--mute);
+	border-bottom: 1px solid var(--stroke);
+	padding-bottom: 14px;
+}
+.workspacePicker select {
+	max-width: min(300px, 75%);
+	font-weight: 600;
+}
+.workspacePicker form {
+	width: 100%;
+}
+.workspacePicker input {
+	max-width: 100%;
+}
+.workspacePicker button {
+	min-height: 44px;
+}

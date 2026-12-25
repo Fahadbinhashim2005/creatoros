@@ -104,6 +104,10 @@ class Login(Base):
 
 class Draft(Base):
     __tablename__ = "drafts"
+    if not CLOUD:
+        workspace = mapped_column(
+            sa.String(36), nullable=False, server_default="main", index=True
+        )
     id = mapped_column(sa.String(36), primary_key=True, default=uid)
     owner = mapped_column(sa.ForeignKey("owners.id"), nullable=False)
     title = mapped_column(sa.String(120), nullable=False)
@@ -115,6 +119,10 @@ class Draft(Base):
 
 class Audit(Base):
     __tablename__ = "audit_logs"
+    if not CLOUD:
+        workspace = mapped_column(
+            sa.String(36), nullable=False, server_default="main", index=True
+        )
     id = mapped_column(sa.String(36), primary_key=True, default=uid)
     owner = mapped_column(sa.ForeignKey("owners.id"), nullable=False)
     action = mapped_column(sa.String(80), nullable=False)

@@ -53,6 +53,7 @@ import {
 } from "./demo";
 import { LocalVideo, ScriptTools } from "./LocalVideo";
 import "./style.css";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { Social, finishAuthorization } from "./Social";
 
 const cloud = import.meta.env.VITE_CREATOROS_CLOUD === "1";
@@ -225,6 +226,7 @@ function App() {
 	function signOut() {
 		run(async () => {
 			await api("auth/logout", {}, owner?.csrf);
+			sessionStorage.removeItem("creatoros.workspace");
 			queryClient.clear();
 			location.replace("/login");
 		});
@@ -534,6 +536,7 @@ function App() {
 					</div>
 				</header>
 				<main className="content">
+					{local && <WorkspaceSwitcher csrf={owner.csrf} />}
 					<div className="pagehead">
 						<div>
 							<h1>{current[1]}</h1>

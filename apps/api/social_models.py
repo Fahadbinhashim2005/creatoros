@@ -20,21 +20,35 @@ def stamp(**kwargs):
     return col(sa.DateTime(timezone=True), **kwargs)
 
 
+class Workspace(Base):
+    __tablename__ = "workspaces"
+    id = pk()
+    owner = ref("owners")
+    name = col(sa.String(80), nullable=False)
+    __table_args__ = (sa.UniqueConstraint("owner", "name"),)
+
+
 class Consent(Base):
     __tablename__ = "social_consent"
     digest = col(sa.String(64), primary_key=True)
     session = col(sa.ForeignKey("sessions.digest", ondelete="CASCADE"), nullable=False)
     owner = ref("owners")
+    workspace = col(sa.String(36), nullable=False, server_default="main")
     provider = col(sa.String(16), nullable=False)
     verifier = col(sa.LargeBinary, nullable=False)
     expires = stamp(nullable=False)
-    __table_args__ = (sa.UniqueConstraint("owner", "provider"),)
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "owner", "workspace", "provider", name="uq_workspace_" + __tablename__
+        ),
+    )
 
 
 class Account(Base):
     __tablename__ = "social_connections"
     id = pk()
     owner = ref("owners")
+    workspace = col(sa.String(36), nullable=False, server_default="main")
     provider = col(sa.String(16), nullable=False)
     external_id = col(sa.String(128), nullable=False)
     username = col(sa.Text)
@@ -55,8 +69,14 @@ class Account(Base):
     error = col(sa.String(48))
     cursor = col(sa.Text)
     interval = col(sa.Integer, default=60, nullable=False)
-    # This workspace has one brand profile per platform. Reconnect must match it.
-    __table_args__ = (sa.UniqueConstraint("owner", "provider"),)
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "owner", "workspace", "provider", name="uq_workspace_social_connections"
+        ),
+        sa.UniqueConstraint(
+            "owner", "provider", "external_id", name="uq_social_identity"
+        ),
+    )
 
 
 class Run(Base):

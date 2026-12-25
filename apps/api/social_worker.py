@@ -12,7 +12,7 @@ from cryptography.fernet import InvalidToken
 
 from database import CLOUD, Audit, Draft, Session, now, uid
 from social_models import Account, Job, Media, Metric, Review, Run
-from social_providers import PROVIDERS, ProviderError, vault
+from social_providers import ProviderError, adapter, vault
 
 
 def utc(value):
@@ -33,9 +33,9 @@ def unseal(account):
 
 
 def status(account, warning=None):
-    if warning == "limited_permissions" or not set(
-        PROVIDERS[account.provider].scopes
-    ) <= set(account.scopes):
+    if warning == "limited_permissions" or not set(adapter(account, "").scopes) <= set(
+        account.scopes
+    ):
         return "limited_permissions"
     return "connected"
 
@@ -133,7 +133,7 @@ def guard(db, a, run, **values):
 
 
 def sync(a, run, origin):
-    p = PROVIDERS[a.provider](origin)
+    p = adapter(a, origin)
     try:
         if p.setup():
             raise ProviderError(p.setup())
@@ -267,10 +267,17 @@ def simulate():
                 and job.revision == review.revision
                 and job.account in review.targets
                 and account
+                and account.workspace == draft.workspace
                 and account.owner == draft.owner == job.owner
             )
             job.state = "dry_run_complete" if valid else "cancelled"
-            db.add(Audit(owner=job.owner, action="Social rehearsal " + job.state))
+            db.add(
+                Audit(
+                    owner=job.owner,
+                    workspace=draft.workspace,
+                    action="Social rehearsal " + job.state,
+                )
+            )
 
 
 def tick():

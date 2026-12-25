@@ -109,12 +109,14 @@ class Provider:
             params.update(
                 scope=" ".join(self.scopes),
                 access_type="offline",
-                prompt="consent",
+                prompt="select_account consent",
                 code_challenge=challenge,
                 code_challenge_method="S256",
             )
         else:
-            params.update(scope=",".join(self.scopes), enable_fb_login="0")
+            params.update(
+                scope=",".join(self.scopes), enable_fb_login="0", force_reauth="true"
+            )
         return self.auth + "?" + urlencode(params)
 
     def call(self, url, token=None, method="GET", **kwargs):
@@ -496,3 +498,80 @@ class Instagram(Provider):
 
 
 PROVIDERS = {"youtube": YouTube, "instagram": Instagram}
+
+
+class UnifiedInstagram(Instagram):
+    """Meta dashboard system-user token, bound to one verified Instagram ID."""
+
+    api = "https://graph.facebook.com/v27.0/"
+    scopes = ("instagram_basic", "instagram_manage_insights")
+
+    def __init__(self, origin, account_id=None):
+        super().__init__(origin)
+        self.account_id = account_id
+
+    def setup(self):
+        try:
+            vault()
+        except (ValueError, TypeError):
+            return "encryption_key"
+        return None
+
+    def verify(self, token, username):
+        params = {"fields": "id,username", "limit": 100}
+        for _ in range(5):
+            page = self.call(
+                self.api + "me/assigned_instagram_accounts", token, params=params
+            )
+            for item in page.get("data", []):
+                if item.get("username", "").lower() == username:
+                    self.account_id = check_id(item["id"])
+                    profile = self.account(token)
+                    if profile["username"].lower() != username:
+                        raise ProviderError("different_account")
+                    self.call(
+                        self.api + self.account_id + "/insights",
+                        token,
+                        params={
+                            "metric": "views",
+                            "period": "day",
+                            "metric_type": "total_value",
+                        },
+                    )
+                    return profile
+            paging = page.get("paging", {})
+            cursor = paging.get("cursors", {}).get("after")
+            if not cursor or not paging.get("next"):
+                break
+            params["after"] = cursor
+        raise ProviderError("account_not_assigned")
+
+    def account(self, token):
+        item = self.call(
+            self.api + check_id(self.account_id),
+            token,
+            params={
+                "fields": "id,username,name,profile_picture_url,followers_count,media_count"
+            },
+        )
+        if check_id(item["id"]) != self.account_id:
+            raise ProviderError("different_account")
+        return dict(
+            external_id=self.account_id,
+            name=item.get("name") or item["username"],
+            username=item["username"],
+            avatar=item.get("profile_picture_url"),
+            metrics=dict(
+                followers=item.get("followers_count"), posts=item.get("media_count")
+            ),
+        )
+
+
+def is_unified(a):
+    return a.provider == "instagram" and UnifiedInstagram.scopes[0] in a.scopes
+
+
+def adapter(a, origin):
+    if is_unified(a):
+        return UnifiedInstagram(origin, a.external_id)
+    return PROVIDERS[a.provider](origin)

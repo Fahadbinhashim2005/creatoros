@@ -14,7 +14,17 @@ from manage import migrate
 def load_local_social_settings():
     from pathlib import Path
 
-    allowed = {"TOKEN_ENCRYPTION_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"}
+    allowed = {
+        "TOKEN_ENCRYPTION_KEY",
+        "GOOGLE_CLIENT_ID",
+        "GOOGLE_CLIENT_SECRET",
+        "GOOGLE_REDIRECT_URI",
+        "META_APP_ID",
+        "META_APP_SECRET",
+        "META_REDIRECT_URI",
+        "LOCAL_TLS_CERT",
+        "LOCAL_TLS_KEY",
+    }
     path = Path(__file__).with_name(".env")
     if not path.is_file():
         return
@@ -22,6 +32,7 @@ def load_local_social_settings():
         name, separator, value = line.partition("=")
         if separator and name in allowed and value.strip():
             os.environ.setdefault(name, value.strip())
+
 
 if __name__ == "__main__":
     import subprocess
@@ -93,7 +104,9 @@ if __name__ == "__main__":
                 try:
                     tick()
                 except Exception:
-                    print("Social worker unavailable. Check the database and migrations.")
+                    print(
+                        "Social worker unavailable. Check the database and migrations."
+                    )
                 stop.wait(30)
 
         if not args.preview:

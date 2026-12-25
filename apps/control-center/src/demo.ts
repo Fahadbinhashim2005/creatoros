@@ -99,6 +99,9 @@ export function metrics(days: number) {
 		};
 	});
 }
+export const workspaceId =
+	sessionStorage.getItem("creatoros.workspace") || "main";
+
 export async function api<T>(
 	path: string,
 	body?: unknown,
@@ -107,7 +110,11 @@ export async function api<T>(
 ): Promise<T> {
 	const response = await fetch(`/api/v1/${path}`, {
 		method: body ? method : "GET",
-		headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+		headers: {
+			"Content-Type": "application/json",
+			"X-CSRF-Token": csrf,
+			"X-Workspace-ID": workspaceId,
+		},
 		body: body ? JSON.stringify(body) : undefined,
 		cache: "no-store",
 	});

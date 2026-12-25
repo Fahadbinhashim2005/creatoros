@@ -23,6 +23,17 @@ test("owner reviews read-only status on desktop and mobile", async ({
 			await page.evaluate(() => document.documentElement.scrollWidth),
 		).toBe(360);
 	await fits();
+	await page.route("**/social/instagram/import", async route => {
+		expect(route.request().postDataJSON()).toEqual({username:"@studio",token:"fixture-token"});
+		await route.fulfill({status:400,json:{detail:"Fixture rejected"}});
+	});
+	await page.getByLabel("Instagram username").fill("@studio");
+	const tokenField = page.getByLabel("Meta access token");
+	await expect(tokenField).toHaveAttribute("type","password");
+	await tokenField.fill("fixture-token");
+	await page.getByRole("button",{name:"Verify and connect Instagram"}).click();
+	await expect(page.getByText("Fixture rejected")).toBeVisible();
+	await expect(tokenField).toHaveValue("");
 	await page.locator("summary").first().focus();
 	await page.keyboard.press("Enter");
 	await expect(page.locator("details").first()).not.toHaveAttribute("open", "");
@@ -140,4 +151,31 @@ test("owner reviews read-only status on desktop and mobile", async ({
 	await expect(
 		page.getByText("Connect YouTube", { exact: true }),
 	).toBeVisible();
+});
+
+test("admin switches between independent workspaces", async ({ page }) => {
+	await page.goto("/login");
+	await page.getByLabel("Email").fill("e2e@example.test");
+	await page.getByLabel("Password").fill("test fixture only");
+	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await page.getByText("New workspace", { exact: true }).click();
+	await page.getByLabel("Workspace name").fill("Channel two");
+	await page.getByText("Create workspace", { exact: true }).click();
+	await expect(
+		page.getByLabel("Active workspace").locator("option:checked"),
+	).toHaveText("Channel two");
+	await page.getByText("New draft", { exact: true }).click();
+	await page.getByLabel("Title").fill("Channel two only");
+	await page.getByText("Save draft", { exact: true }).click();
+	await expect(page.getByText("Channel two only")).toBeVisible();
+	await page.getByLabel("Active workspace").selectOption("main");
+	await expect(page.getByText("Setup required")).toHaveCount(2);
+	await page.getByText("Content Studio", { exact: true }).click();
+	await expect(page.getByText("Channel two only")).toHaveCount(0);
+	await page
+		.getByLabel("Active workspace")
+		.selectOption({ label: "Channel two" });
+	await expect(page.getByText("Setup required")).toHaveCount(2);
+	await page.getByText("Content Studio", { exact: true }).click();
+	await expect(page.getByText("Channel two only")).toBeVisible();
 });

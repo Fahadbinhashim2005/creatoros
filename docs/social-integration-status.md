@@ -2,11 +2,11 @@
 
 **Ready for local configuration.** No owner account has been authorized or checked against YouTube Studio or Instagram Insights. All provider calls in the tests used fixtures. No upload, payment, developer account creation or deployment took place.
 
-The signed-in local workspace accepts one YouTube channel and one Instagram professional account. Preview and cloud retain sample controls. Reconnect requires the same provider ID. To switch identities, disconnect first. Disconnect removes the local grant, media, snapshots, runs and associated rehearsal jobs. Review decisions and the owner audit trail remain. Google revocation is attempted. If revocation fails, or for Instagram, remove the app in the provider's connected-app settings as well.
+One admin can create multiple workspaces. Existing data appears in Main workspace. Choose New workspace, enter a channel name, then use Connect YouTube and select the Google account managing that channel. Each workspace accepts one YouTube channel and one Instagram professional account. Each tab selects its own workspace. The same channel can only be linked once. Preview and cloud retain sample controls. Reconnect requires the same provider ID. To switch identities, disconnect first. Disconnect removes the local grant, media, snapshots, runs and associated rehearsal jobs. Review decisions and the owner audit trail remain. Google revocation is attempted when the last YouTube channel is removed. Earlier disconnects keep the Google grant to protect other channels. If revocation fails, or for Instagram, remove the app in the provider's connected-app settings as well.
 
 ## 1. Prepare the project
 
-Close the private app. Back up the protected local folder before applying migration `89dc4957f116`. Run commands from the repository root in Windows PowerShell. This checkout already has the updated virtual environment and built frontend. To rebuild on another machine, use Python 3.11 and Node 24.
+Close the private app. Back up the protected local folder before applying migration `b721ac3d8121`. Run commands from the repository root in Windows PowerShell. This checkout already has the updated virtual environment and built frontend. To rebuild on another machine, use Python 3.11 and Node 24.
 
 ```powershell
 # Only create the environment if missing
@@ -16,7 +16,7 @@ npm.cmd ci --prefix apps/control-center
 npm.cmd run build --prefix apps/control-center
 ```
 
-The launcher automatically migrates the local SQLite database and starts the worker. You can open the workspace without provider credentials to see the setup cards. Use the same PowerShell session for configuration and launch. The process reads environment variables directly. There is no automatic .env loader. Keep credentials out of chat, VITE variables, shell history, screenshots and source control.
+The launcher automatically migrates the local SQLite database and starts the worker. You can open the workspace without provider credentials to see the setup cards. Use the same PowerShell session for configuration and launch. The process reads environment variables directly. The private launcher also reads TOKEN_ENCRYPTION_KEY and the three GOOGLE_ settings from apps/api/.env. Existing process values take priority. Keep credentials out of chat, VITE variables, shell history, screenshots and source control.
 
 ## 2. Prepare a persistent token key
 

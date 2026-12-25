@@ -3,22 +3,35 @@
 import hashlib
 import json
 import secrets
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, SecretStr
+from sqlalchemy.exc import IntegrityError
 
 from database import Audit, Draft, now
-from social_models import Account, Consent, Job, Media, Metric, Review, Run
-from social_providers import PROVIDERS, ProviderError, vault
+from social_models import Account, Consent, Job, Media, Metric, Review, Run, Workspace
+from social_providers import (
+    PROVIDERS,
+    ProviderError,
+    UnifiedInstagram,
+    adapter,
+    is_unified,
+    vault,
+)
 from social_reports import media_page, overview
 from social_worker import latest_review, save_profile, seal, status, unseal, utc
 
 ProviderName = Literal["youtube", "instagram"]
+
+
+class InstagramImport(BaseModel):
+    token: SecretStr = Field(min_length=10, max_length=8192)
+    username: str = Field(pattern=r"^@?[a-zA-Z0-9_.]{1,30}$")
 
 
 class Callback(BaseModel):
@@ -48,9 +61,13 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def owned(db, owner, key):
+def owned(db, owner, key, workspace="main"):
     account = db.scalar(
-        sa.select(Account).where(Account.id == str(key), Account.owner == owner)
+        sa.select(Account).where(
+            Account.id == str(key),
+            Account.owner == owner,
+            Account.workspace == workspace,
+        )
     )
     if not account:
         raise HTTPException(404, "Account unavailable.")
@@ -65,11 +82,11 @@ def cancel(db, draft):
     )
 
 
-def lock_draft(db, owner, key):
+def lock_draft(db, owner, key, workspace):
     # A no-op write also serializes approval changes on SQLite, where FOR UPDATE is ignored.
     if not db.execute(
         sa.update(Draft)
-        .where(Draft.id == str(key), Draft.owner == owner)
+        .where(Draft.id == str(key), Draft.owner == owner, Draft.workspace == workspace)
         .values(version=Draft.version)
     ).rowcount:
         raise HTTPException(404, "Draft unavailable.")
@@ -93,6 +110,7 @@ def summary(a, p, pending):
     result = dict(
         provider=p.name,
         setup=p.setup(),
+        unified=bool(a and is_unified(a)),
         callback=p.expected,
         status="authorizing" if pending else "disconnected",
     )
@@ -107,7 +125,7 @@ def summary(a, p, pending):
             external_id=a.external_id,
             status="authorizing" if pending else state,
             scopes=a.scopes,
-            expires=utc(a.expires),
+            expires=None if is_unified(a) else utc(a.expires),
             last_sync=utc(a.last_sync),
             last_detail=utc(a.last_detail),
             error=a.error,
@@ -122,24 +140,66 @@ def summary(a, p, pending):
     return result
 
 
+class WorkspaceInput(BaseModel):
+    name: str = Field(min_length=1, max_length=80, pattern=r"\S")
+
+
 def router(current, database, origin, dist):
     routes = APIRouter(prefix="/api/v1/social")
+
+    @routes.get("/workspaces")
+    def workspaces(login=Depends(current), db=Depends(database)):
+        rows = db.scalars(
+            sa.select(Workspace)
+            .where(Workspace.owner == login.owner)
+            .order_by(Workspace.name)
+        )
+        return [
+            {"id": "main", "name": "Main workspace"},
+            *[{"id": w.id, "name": w.name} for w in rows],
+        ]
+
+    @routes.post("/workspaces", status_code=201)
+    def create_workspace(
+        data: WorkspaceInput, login=Depends(current), db=Depends(database)
+    ):
+        name = data.name.strip()
+        if any(w["name"].casefold() == name.casefold() for w in workspaces(login, db)):
+            raise HTTPException(409, "Choose a different workspace name.")
+        w = Workspace(owner=login.owner, name=name)
+        db.add(w)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(409, "Choose a different workspace name.") from None
+        return {"id": w.id, "name": w.name}
 
     @routes.get("/connections")
     def connections(login=Depends(current), db=Depends(database)):
         rows = {
             a.provider: a
-            for a in db.scalars(sa.select(Account).where(Account.owner == login.owner))
+            for a in db.scalars(
+                sa.select(Account).where(
+                    Account.owner == login.owner, Account.workspace == login.workspace
+                )
+            )
         }
         pending = set(
             db.scalars(
                 sa.select(Consent.provider).where(
-                    Consent.session == login.digest, Consent.expires > now()
+                    Consent.session == login.digest,
+                    Consent.workspace == login.workspace,
+                    Consent.expires > now(),
                 )
             )
         )
         return [
-            summary(rows.get(k), provider(origin), k in pending)
+            summary(
+                rows.get(k),
+                adapter(rows[k], origin) if k in rows else provider(origin),
+                k in pending,
+            )
             for k, provider in PROVIDERS.items()
         ]
 
@@ -154,7 +214,11 @@ def router(current, database, origin, dist):
             sa.delete(Consent).where(
                 sa.or_(
                     Consent.expires <= now(),
-                    sa.and_(Consent.owner == login.owner, Consent.provider == provider),
+                    sa.and_(
+                        Consent.owner == login.owner,
+                        Consent.workspace == login.workspace,
+                        Consent.provider == provider,
+                    ),
                 )
             )
         )
@@ -162,13 +226,20 @@ def router(current, database, origin, dist):
             Consent(
                 digest=digest(state),
                 session=login.digest,
+                workspace=login.workspace,
                 owner=login.owner,
                 provider=provider,
                 verifier=vault().encrypt(verifier.encode()),
                 expires=now() + timedelta(minutes=10),
             )
         )
-        db.add(Audit(owner=login.owner, action="Started authorization " + provider))
+        db.add(
+            Audit(
+                owner=login.owner,
+                workspace=login.workspace,
+                action="Started authorization " + provider,
+            )
+        )
         db.commit()
         return {"url": p.authorize(state, verifier)}
 
@@ -194,6 +265,7 @@ def router(current, database, origin, dist):
             .where(
                 Consent.digest == digest(data.state),
                 Consent.session == login.digest,
+                Consent.workspace == login.workspace,
                 Consent.owner == login.owner,
                 Consent.provider == provider,
                 Consent.expires > now(),
@@ -208,6 +280,7 @@ def router(current, database, origin, dist):
             )
         db.commit()
         failure = None
+        profile = tokens = expires = scopes = None
         try:
             if not data.code:
                 raise ProviderError("cancelled")
@@ -224,9 +297,66 @@ def router(current, database, origin, dist):
             sa.delete(Consent).where(Consent.digest == marker, Consent.expires > now())
         ).rowcount:
             raise HTTPException(409, "Authorization expired or superseded.")
+        return save_connection(
+            db, login, provider, failure, profile, tokens, expires, scopes
+        )
+
+    @routes.post("/instagram/import")
+    def import_instagram(
+        data: InstagramImport, login=Depends(current), db=Depends(database)
+    ):
+        p = UnifiedInstagram(origin)
+        if p.setup():
+            raise HTTPException(409, "Configure the local encryption key first.")
+        token = data.token.get_secret_value().strip()
+        if not token.isascii() or not token.isprintable() or " " in token or not token:
+            raise HTTPException(422, "Paste only the Meta access token.")
+        try:
+            profile = p.verify(token, data.username.lstrip("@").lower())
+        except ProviderError as exc:
+            messages = {
+                "account_not_assigned": "This token does not list that Instagram username. Check the tester account.",
+                "reauth_required": "Meta rejected the token. Generate a new token for that account.",
+                "limited_permissions": "Check instagram_basic and instagram_manage_insights in the Meta configuration.",
+                "rate_limited": "Meta is rate limiting requests. Try again later.",
+                "network_error": "Could not reach Meta. Check your connection.",
+            }
+            raise HTTPException(
+                400,
+                messages.get(
+                    exc.code,
+                    "Meta could not verify the Unified Login token and insights access.",
+                ),
+            ) from None
+        except Exception:
+            raise HTTPException(400, "Unable to validate the Meta response.") from None
+        db.execute(
+            sa.delete(Consent).where(
+                Consent.owner == login.owner,
+                Consent.workspace == login.workspace,
+                Consent.provider == "instagram",
+            )
+        )
+        # Dashboard grants have no supplied expiry. Meta reports revocation on sync.
+        return save_connection(
+            db,
+            login,
+            "instagram",
+            None,
+            profile,
+            {"access": token},
+            datetime(9999, 1, 1, tzinfo=UTC),
+            list(p.scopes),
+        )
+
+    def save_connection(db, login, provider, failure, profile, tokens, expires, scopes):
         a = db.scalar(
             sa.select(Account)
-            .where(Account.provider == provider, Account.owner == login.owner)
+            .where(
+                Account.provider == provider,
+                Account.owner == login.owner,
+                Account.workspace == login.workspace,
+            )
             .with_for_update()
         )
         if not failure and a and a.external_id != profile["external_id"]:
@@ -235,6 +365,7 @@ def router(current, database, origin, dist):
             db.add(
                 Audit(
                     owner=login.owner,
+                    workspace=login.workspace,
                     action="Authorization failed " + provider + " " + failure,
                 )
             )
@@ -246,8 +377,22 @@ def router(current, database, origin, dist):
                 + ". Try connecting again.",
             )
         if not a:
+            if db.scalar(
+                sa.select(Account.id).where(
+                    Account.owner == login.owner,
+                    Account.provider == provider,
+                    Account.external_id == profile["external_id"],
+                )
+            ):
+                db.commit()
+                raise HTTPException(
+                    409, "This channel is already linked in another workspace."
+                )
             a = Account(
-                owner=login.owner, provider=provider, external_id=profile["external_id"]
+                owner=login.owner,
+                workspace=login.workspace,
+                provider=provider,
+                external_id=profile["external_id"],
             )
             db.add(a)
         elif a.active_run:
@@ -266,22 +411,56 @@ def router(current, database, origin, dist):
             None,
         )
         a.last_detail = None
-        db.add(Audit(owner=login.owner, action="Authorized " + provider))
-        db.commit()
+        a.cursor = None
+        db.add(
+            Audit(
+                owner=login.owner,
+                workspace=login.workspace,
+                action="Authorized " + provider,
+            )
+        )
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(
+                409, "Channel already linked. Check your workspaces."
+            ) from None
         return {"ok": True}
 
     @routes.delete("/connections/{key}")
     def disconnect(key: UUID, login=Depends(current), db=Depends(database)):
-        a = owned(db, login.owner, key)
-        p = PROVIDERS[a.provider](origin)
+        a = owned(db, login.owner, key, login.workspace)
+        p = adapter(a, origin)
         db.execute(
             sa.delete(Consent).where(
-                Consent.owner == login.owner, Consent.provider == a.provider
+                Consent.owner == login.owner,
+                Consent.workspace == login.workspace,
+                Consent.provider == a.provider,
             )
         )
-        db.add(Audit(owner=login.owner, action="Disconnected " + a.provider))
+        db.add(
+            Audit(
+                owner=login.owner,
+                workspace=login.workspace,
+                action="Disconnected " + a.provider,
+            )
+        )
+        other_channel = db.scalar(
+            sa.select(Account.id)
+            .where(
+                Account.owner == login.owner,
+                Account.provider == a.provider,
+                Account.id != a.id,
+            )
+            .limit(1)
+        )
         db.delete(a)
         db.commit()
+        if other_channel and a.provider == "youtube":
+            return {
+                "message": "Disconnected locally. Google access was retained to protect other channels that may share this grant."
+            }
         try:
             p.revoke(unseal(a))
             return {"message": "Disconnected and revoked provider access."}
@@ -292,8 +471,8 @@ def router(current, database, origin, dist):
 
     @routes.post("/connections/{key}/sync")
     def queue(key: UUID, login=Depends(current), db=Depends(database)):
-        a = owned(db, login.owner, key)
-        if a.status == "reauth_required" or PROVIDERS[a.provider](origin).setup():
+        a = owned(db, login.owner, key, login.workspace)
+        if a.status == "reauth_required" or adapter(a, origin).setup():
             raise HTTPException(409, "Check setup and reconnect first.")
         recent = (
             sa.select(Run.id)
@@ -320,7 +499,13 @@ def router(current, database, origin, dist):
                 429,
                 "Sync is queued, running or cooling down. Wait for the retry time or at least two minutes.",
             )
-        db.add(Audit(owner=login.owner, action="Queued sync " + a.provider))
+        db.add(
+            Audit(
+                owner=login.owner,
+                workspace=login.workspace,
+                action="Queued sync " + a.provider,
+            )
+        )
         db.commit()
         return {"ok": True}
 
@@ -328,14 +513,14 @@ def router(current, database, origin, dist):
     def preference(
         key: UUID, data: Preference, login=Depends(current), db=Depends(database)
     ):
-        a = owned(db, login.owner, key)
+        a = owned(db, login.owner, key, login.workspace)
         a.interval = data.minutes
         db.commit()
         return {"ok": True}
 
     @routes.get("/connections/{key}/sync-status")
     def runs(key: UUID, login=Depends(current), db=Depends(database)):
-        a = owned(db, login.owner, key)
+        a = owned(db, login.owner, key, login.workspace)
         return [
             run_info(r)
             for r in db.scalars(
@@ -352,7 +537,11 @@ def router(current, database, origin, dist):
             raise HTTPException(422, "Choose 7, 30 or 90 days.")
         return [
             overview(db, a, days)
-            for a in db.scalars(sa.select(Account).where(Account.owner == login.owner))
+            for a in db.scalars(
+                sa.select(Account).where(
+                    Account.owner == login.owner, Account.workspace == login.workspace
+                )
+            )
         ]
 
     @routes.get("/media")
@@ -363,14 +552,16 @@ def router(current, database, origin, dist):
         login=Depends(current),
         db=Depends(database),
     ):
-        return media_page(db, owned(db, login.owner, account).id, offset, limit)
+        return media_page(
+            db, owned(db, login.owner, account, login.workspace).id, offset, limit
+        )
 
     @routes.get("/media/{key}/metrics")
     def history(key: UUID, login=Depends(current), db=Depends(database)):
         m = db.get(Media, str(key))
         if not m:
             raise HTTPException(404, "Media unavailable.")
-        owned(db, login.owner, m.account)
+        owned(db, login.owner, m.account, login.workspace)
         return [
             dict(
                 id=s.id,
@@ -393,7 +584,7 @@ def router(current, database, origin, dist):
     def schedule(
         key: UUID, data: Schedule, login=Depends(current), db=Depends(database)
     ):
-        draft = lock_draft(db, login.owner, key)
+        draft = lock_draft(db, login.owner, key, login.workspace)
         review = latest_review(db, draft)
         if (
             not review
@@ -404,7 +595,7 @@ def router(current, database, origin, dist):
             raise HTTPException(409, "Approve this version first.")
         at = utc(data.at)
         for target in review.targets:
-            a = owned(db, login.owner, target)
+            a = owned(db, login.owner, target, login.workspace)
             idem = digest(review.id + target)
             job = db.scalar(sa.select(Job).where(Job.key == idem))
             if job and utc(job.scheduled) != at:
@@ -425,7 +616,11 @@ def router(current, database, origin, dist):
                     )
                 )
         db.add(
-            Audit(owner=login.owner, action="Scheduled dry run " + review.revision[:12])
+            Audit(
+                owner=login.owner,
+                workspace=login.workspace,
+                action="Scheduled dry run " + review.revision[:12],
+            )
         )
         db.commit()
         return {"ok": True}
@@ -438,11 +633,11 @@ def router(current, database, origin, dist):
         login=Depends(current),
         db=Depends(database),
     ):
-        draft = lock_draft(db, login.owner, key)
+        draft = lock_draft(db, login.owner, key, login.workspace)
         if draft.version != data.version:
             raise HTTPException(409, "Draft changed. Review the latest version.")
         targets = sorted({str(t) for t in data.targets})
-        accounts = [owned(db, login.owner, t) for t in targets]
+        accounts = [owned(db, login.owner, t, login.workspace) for t in targets]
         approved = action == "approve"
         checked = data.verified and data.rights and data.disclosure != "unspecified"
         if approved and (
@@ -489,6 +684,7 @@ def router(current, database, origin, dist):
                 review,
                 Audit(
                     owner=login.owner,
+                    workspace=login.workspace,
                     action="Draft " + review.decision + " " + revision[:12],
                 ),
             ]
@@ -505,6 +701,7 @@ def router(current, database, origin, dist):
             .where(
                 Review.owner == login.owner,
                 Draft.owner == login.owner,
+                Draft.workspace == login.workspace,
                 Draft.version == Review.version,
             )
             .order_by(Review.created.desc(), Review.id.desc())
@@ -534,7 +731,8 @@ def router(current, database, origin, dist):
                 )
                 for j in db.scalars(
                     sa.select(Job)
-                    .where(Job.owner == login.owner)
+                    .join(Draft, Job.draft == Draft.id)
+                    .where(Job.owner == login.owner, Draft.workspace == login.workspace)
                     .order_by(Job.created.desc())
                     .limit(100)
                 )

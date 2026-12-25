@@ -24,6 +24,7 @@ import "./social.css";
 type Account = {
 	provider: "youtube" | "instagram";
 	setup: string | null;
+	unified?: boolean;
 	callback: string;
 	status: string;
 	id?: string;
@@ -229,7 +230,7 @@ function Card({
 						{a.scopes?.length === 2
 							? "Analytics granted"
 							: "Analytics permission missing"}
-						{!yt && ` · Reconnect by ${stamp(a.expires)} IST`}
+						{!yt && a.expires && ` · Reconnect by ${stamp(a.expires)} IST`}
 					</p>
 					{settings && (
 						<label>
@@ -259,17 +260,63 @@ function Card({
 			) : (
 				<p>
 					{yt
-						? "Link the channel you manage to import subscribers, watch time and recent uploads."
-						: "Use Instagram Login with a Business or Creator account to import followers and post insights."}
+						? "Choose the Google account that manages this channel. For another channel, create a new workspace."
+						: "Connect the professional Instagram account for this workspace using a test token from Meta."}
 				</p>
 			)}
-			{(a.setup || settings) && (
+			{!yt && (
+				<form
+					className="stack"
+					autoComplete="off"
+					onSubmit={(e) => {
+						e.preventDefault();
+						const form = e.currentTarget;
+						const values = new FormData(form);
+						const token = String(values.get("access") || "").trim();
+						const username = String(values.get("handle") || "").trim();
+						form.reset();
+						act("instagram/import", { username, token });
+					}}
+				>
+					<label>
+						Instagram username
+						<input
+							name="handle"
+							defaultValue={a.username || ""}
+							placeholder="@yourhandle"
+							required
+							maxLength={31}
+							autoComplete="off"
+						/>
+					</label>
+					<label>
+						Meta access token
+						<input
+							name="access"
+							type="password"
+							autoComplete="new-password"
+							required
+							minLength={10}
+							maxLength={8192}
+							placeholder="Paste token from Generate token"
+						/>
+					</label>
+					<small>
+						CreatorOS checks the account and Insights access with Meta, then
+						encrypts the token on this laptop.
+					</small>
+					<button type="submit" className="primary">
+						{a.id ? "Replace Instagram token" : "Verify and connect Instagram"}
+					</button>
+				</form>
+			)}
+			{(yt || settings) && (a.setup || settings) && (
 				<details open={!!a.setup}>
 					<summary>Setup guide</summary>
 					<p>
 						{yt
 							? "Enable YouTube Data API v3 and YouTube Analytics API in Google Cloud. Create a web OAuth client."
-							: "Set up Instagram Login in Meta and accept the tester invitation. Run CreatorOS on a trusted HTTPS loopback address."}
+							: "For older Instagram Login apps only, use the HTTPS callback below. Unified Login test tokens use the form above."}
 					</p>
 					<p>
 						Register this callback
@@ -290,7 +337,7 @@ function Card({
 				</details>
 			)}
 			<div className="socialActions">
-				{!a.setup && (
+				{!a.setup && !a.unified && (
 					<button
 						className={a.id ? "outline" : "primary"}
 						type="button"
@@ -367,6 +414,17 @@ function Summary({
 }) {
 	const yt = a.provider === "youtube";
 	const t = r.totals;
+	const hasTrend =
+		yt || r.series.filter((point) => point.views != null).length >= 2;
+	// Meta uses an exclusive UTC end date. Label each window by its last included day.
+	const chartData = yt
+		? r.series
+		: r.series.map((point) => ({
+				...point,
+				date: new Date(Date.parse(point.date) - 86400000)
+					.toISOString()
+					.slice(0, 10),
+			}));
 	const rate =
 		t.views && t.total_interactions != null
 			? `${((100 * t.total_interactions) / t.views).toFixed(2)}%`
@@ -411,8 +469,12 @@ function Summary({
 			<small>
 				{day(r.start, r.zone)} –{" "}
 				{day(new Date(Date.parse(r.end) - 1).toISOString(), r.zone)} · {r.zone}{" "}
-				· {r.coverage}/{days} days reported.{" "}
-				{yt ? "Likes + comments + shares" : "Total interactions"} ÷ views × 100.
+				·{" "}
+				{yt
+					? `${r.coverage}/${days} days reported`
+					: `${days}-day reporting window`}
+				. {yt ? "Likes + comments + shares" : "Total interactions"} ÷ views ×
+				100.
 			</small>
 			{r.previous_views != null && (
 				<p>
@@ -432,13 +494,19 @@ function Summary({
 						: "No views reported for this period. Check permissions and sync status."}
 				</p>
 			)}
-			{detail && r.coverage > 0 && (
+			{detail && r.coverage > 0 && !hasTrend && (
+				<p>
+					One {days}-day report is available. The trend chart will appear after
+					a sync adds a second reporting date.
+				</p>
+			)}
+			{detail && r.coverage > 0 && hasTrend && (
 				<>
 					<h2>{yt ? "Daily views" : `Rolling ${days}-day views`}</h2>
 					<div className="socialGraph">
 						<ResponsiveContainer width="100%" height={205}>
 							<AreaChart
-								data={r.series}
+								data={chartData}
 								margin={{ top: 6, right: 12, bottom: 0, left: 0 }}
 							>
 								<CartesianGrid vertical={false} stroke="#333338" />
