@@ -10,6 +10,19 @@ from sqlalchemy import select
 from database import Owner, transaction
 from manage import migrate
 
+
+def load_local_social_settings():
+    from pathlib import Path
+
+    allowed = {"TOKEN_ENCRYPTION_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"}
+    path = Path(__file__).with_name(".env")
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        name, separator, value = line.partition("=")
+        if separator and name in allowed and value.strip():
+            os.environ.setdefault(name, value.strip())
+
 if __name__ == "__main__":
     import subprocess
     import sys
@@ -18,6 +31,8 @@ if __name__ == "__main__":
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
+    if not args.preview:
+        load_local_social_settings()
     cert = None if args.preview else os.getenv("LOCAL_TLS_CERT") or None
     key = None if args.preview else os.getenv("LOCAL_TLS_KEY") or None
     if bool(cert) != bool(key):
